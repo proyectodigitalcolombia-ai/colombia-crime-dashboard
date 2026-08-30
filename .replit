@@ -30,12 +30,12 @@ args = "pnpm-version"
 name = "pnpm-version"
 author = "agent"
 
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "pnpm run check:pnpm-version"
-
 [workflows.workflow.metadata]
 isValidation = true
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "pnpm test && pnpm run check:pnpm-version"
 
 [agent]
 stack = "PNPM_WORKSPACE"
