@@ -1,10 +1,10 @@
 ---
-name: Crime workbook imports on Render
-description: Resource constraint and fallback policy for importing large Policía Nacional AICRI workbooks in production.
+name: Crime data sources on Render
+description: Production source policy for current Policía Nacional crime data and the large AICRI workbook constraint.
 ---
 
-Loading the full AICRI workbook into memory can temporarily exhaust the Render API service and restart it. Keep the validated monthly fallback current until the importer processes the workbook in bounded memory.
+Use the public SIEDCO Qlik application as the primary source for current crime totals through small aggregated queries. Avoid loading the full AICRI workbook in production; retain existing database data if SIEDCO is temporarily unavailable.
 
-**Why:** The production service returned a transient gateway error and restarted during a full workbook refresh, while the same import completed in development. The startup fallback restored a healthy service with current-month coverage.
+**Why:** Loading the full AICRI workbook into memory caused the Render API service to restart, while the direct SIEDCO query returned current data, including the partial current month, without a large in-memory import.
 
-**How to apply:** When updating crime data, verify both the official workbook and fallback totals. Do not remove the fallback until a streaming or chunked production import has been proven on the deployed service.
+**How to apply:** Keep historical database rows intact, replace only the current year after a successful SIEDCO aggregation, and use the workbook only as an emergency fallback if that policy is intentionally reintroduced.
