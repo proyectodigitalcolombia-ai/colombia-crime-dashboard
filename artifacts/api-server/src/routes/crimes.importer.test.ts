@@ -43,15 +43,32 @@ function cell(column: string, row: number, value: string, selfClosing = false): 
 async function createXlsx(
   worksheet: string,
   sharedStrings = "<sst/>",
-  entries: { sharedStrings?: boolean; sheet?: boolean } = {},
+  entries: {
+    sharedStrings?: boolean;
+    sheet?: boolean;
+    sheetEntry?: string;
+    relationshipTarget?: string;
+  } = {},
 ): Promise<{ directory: string; file: string }> {
   const directory = await mkdtemp(join(tmpdir(), "crime-xlsx-"));
   await mkdir(join(directory, "xl", "worksheets"), { recursive: true });
+  await mkdir(join(directory, "xl", "_rels"), { recursive: true });
+  const sheetEntry = entries.sheetEntry ?? "xl/worksheets/sheet1.xml";
+  const relationshipTarget =
+    entries.relationshipTarget ?? sheetEntry.replace(/^xl\//, "");
+  await writeFile(
+    join(directory, "xl", "workbook.xml"),
+    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Registro" sheetId="1" r:id="rId1"/></sheets></workbook>',
+  );
+  await writeFile(
+    join(directory, "xl", "_rels", "workbook.xml.rels"),
+    `<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="${relationshipTarget}"/></Relationships>`,
+  );
   if (entries.sharedStrings !== false) {
     await writeFile(join(directory, "xl", "sharedStrings.xml"), sharedStrings);
   }
   if (entries.sheet !== false) {
-    await writeFile(join(directory, "xl", "worksheets", "sheet1.xml"), worksheet);
+    await writeFile(join(directory, sheetEntry), worksheet);
   }
   const file = join(directory, "fixture.xlsx");
   await execFileAsync("zip", ["-q", "-r", file, "xl"], { cwd: directory });
@@ -62,7 +79,16 @@ async function createLargeValidXlsx(rowCount: number): Promise<{ directory: stri
   const directory = await mkdtemp(join(tmpdir(), "crime-xlsx-volume-"));
   const worksheetDirectory = join(directory, "xl", "worksheets");
   await mkdir(worksheetDirectory, { recursive: true });
+  await mkdir(join(directory, "xl", "_rels"), { recursive: true });
   await writeFile(join(directory, "xl", "sharedStrings.xml"), "<sst/>");
+  await writeFile(
+    join(directory, "xl", "workbook.xml"),
+    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Registro" sheetId="1" r:id="rId1"/></sheets></workbook>',
+  );
+  await writeFile(
+    join(directory, "xl", "_rels", "workbook.xml.rels"),
+    '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+  );
 
   const worksheetPath = join(worksheetDirectory, "sheet1.xml");
   const worksheet = await open(worksheetPath, "w");
@@ -117,6 +143,30 @@ test("lee filas normales y autocerradas y valida las 112 series requeridas", asy
       }
     }
     assert.equal(parsed.sourceRows, 113);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
+test("localiza una hoja renombrada mediante las relaciones del libro", async () => {
+  const rows = [
+    `<row r="1">${cell("A", 1, "DEPARTAMENTO")}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}</row>`,
+  ];
+  let rowNumber = 2;
+  for (let month = 1; month <= 7; month++) {
+    for (const [label] of crimeTypes) {
+      rows.push(`<row r="${rowNumber}">${cell("A", rowNumber, "ANTIOQUIA")}${cell("B", rowNumber, label)}${cell("C", rowNumber, String(month))}${cell("D", rowNumber, "1")}</row>`);
+      rowNumber++;
+    }
+  }
+  const fixture = await createXlsx(
+    `<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`,
+    "<sst/>",
+    { sheetEntry: "xl/worksheets/datos-oficiales.xml" },
+  );
+  try {
+    const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+    assert.equal(parsed.sourceRows, 112);
   } finally {
     await rm(fixture.directory, { recursive: true, force: true });
   }
@@ -207,12 +257,31 @@ test("rechaza XLSX sin entradas obligatorias y conserva los datos vigentes", asy
     assert.deepEqual(stored, original);
     await assert.rejects(
       attemptPublish(withoutSheet.file),
-      /entrada obligatoria xl\/worksheets\/sheet1\.xml/,
+      /declara la hoja xl\/worksheets\/sheet1\.xml, pero esa entrada no existe/,
     );
     assert.deepEqual(stored, original);
   } finally {
     await rm(withoutSharedStrings.directory, { recursive: true, force: true });
     await rm(withoutSheet.directory, { recursive: true, force: true });
+  }
+});
+
+test("diferencia una relación de hoja rota de un ZIP ilegible", async () => {
+  const fixture = await createXlsx(
+    "<worksheet><sheetData/></worksheet>",
+    "<sst/>",
+    {
+      sheet: false,
+      relationshipTarget: "worksheets/hoja-renombrada.xml",
+    },
+  );
+  try {
+    await assert.rejects(
+      parseRegistroFileStreaming(fixture.file, 2026),
+      /declara la hoja xl\/worksheets\/hoja-renombrada\.xml, pero esa entrada no existe/,
+    );
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
   }
 });
 

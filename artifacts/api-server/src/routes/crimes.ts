@@ -494,7 +494,7 @@ export async function readZipEntry(
   return Buffer.concat(chunks);
 }
 
-async function validateRegistroWorkbookStructure(filePath: string): Promise<void> {
+async function validateRegistroWorkbookStructure(filePath: string): Promise<string> {
   const child = spawn("unzip", ["-Z1", filePath], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -520,11 +520,63 @@ async function validateRegistroWorkbookStructure(filePath: string): Promise<void
   }
 
   const entries = new Set(stdout.split(/\r?\n/).filter(Boolean));
-  for (const entry of ["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"]) {
+  for (const entry of [
+    "xl/sharedStrings.xml",
+    "xl/workbook.xml",
+    "xl/_rels/workbook.xml.rels",
+  ]) {
     if (!entries.has(entry)) {
       throw new Error(`El Excel oficial no contiene la entrada obligatoria ${entry}`);
     }
   }
+
+  const workbookXml = (
+    await readZipEntry(filePath, "xl/workbook.xml", 1024 * 1024)
+  ).toString("utf8");
+  const relationshipsXml = (
+    await readZipEntry(filePath, "xl/_rels/workbook.xml.rels", 1024 * 1024)
+  ).toString("utf8");
+  const sheetRelationshipId = workbookXml.match(
+    /<sheet\b[^>]*\br:id="([^"]+)"[^>]*\/?>/i,
+  )?.[1];
+  if (!sheetRelationshipId) {
+    throw new Error(
+      "El Excel oficial está dañado: workbook.xml no declara ninguna hoja de datos",
+    );
+  }
+
+  const relationships = [
+    ...relationshipsXml.matchAll(/<Relationship\b([^>]*?)\/?>/gi),
+  ];
+  const relationship = relationships.find(
+    (match) =>
+      match[1]?.match(/\bId="([^"]+)"/i)?.[1] === sheetRelationshipId,
+  );
+  const target = relationship?.[1]?.match(/\bTarget="([^"]+)"/i)?.[1];
+  if (!target) {
+    throw new Error(
+      `El Excel oficial está dañado: la hoja declarada (${sheetRelationshipId}) no tiene una relación válida`,
+    );
+  }
+
+  const normalizedTarget = target.startsWith("/")
+    ? target.slice(1)
+    : `xl/${target.replace(/^(\.\.\/)+/, "")}`;
+  if (
+    !normalizedTarget.startsWith("xl/worksheets/") ||
+    normalizedTarget.includes("..")
+  ) {
+    throw new Error(
+      `El Excel oficial está dañado: la hoja declarada apunta a una ruta inválida (${target})`,
+    );
+  }
+  if (!entries.has(normalizedTarget)) {
+    throw new Error(
+      `El Excel oficial declara la hoja ${normalizedTarget}, pero esa entrada no existe`,
+    );
+  }
+
+  return normalizedTarget;
 }
 
 function decodeXml(value: string): string {
@@ -1094,7 +1146,7 @@ export async function parseRegistroFileStreaming(
   filePath: string,
   year: number,
 ): Promise<StreamedRegistroResult> {
-  await validateRegistroWorkbookStructure(filePath);
+  const worksheetEntry = await validateRegistroWorkbookStructure(filePath);
   const sharedStrings = parseSharedStrings(
     (await readZipEntry(
       filePath,
@@ -1135,7 +1187,7 @@ export async function parseRegistroFileStreaming(
     }
   };
 
-  await streamZipRows(filePath, "xl/worksheets/sheet1.xml", sharedStrings, ({ cells }) => {
+  await streamZipRows(filePath, worksheetEntry, sharedStrings, ({ cells }) => {
     if (!headerFound) {
       for (const [column, value] of Object.entries(cells)) {
         const normalized = removeAccents(value.toUpperCase().trim());
