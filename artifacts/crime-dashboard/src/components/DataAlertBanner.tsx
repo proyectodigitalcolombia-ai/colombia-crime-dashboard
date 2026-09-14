@@ -3,6 +3,7 @@ import { AlertTriangle, X, RefreshCw, CheckCircle, Wifi, WifiOff } from "lucide-
 import { useGetRefreshStatus, useTriggerRefresh } from "@workspace/api-client-react";
 import { useRoadConditions, useRefreshRoadConditions } from "@/hooks/useRoadConditions";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/context/AuthContext";
 
 const E = {
   red:    "#ef4444",
@@ -30,6 +31,7 @@ interface Props {
 export function DataAlertBanner({ dark = true }: Props) {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const queryClient = useQueryClient();
+  const { user } = useAuth();
 
   const { data: refreshStatus, isError: crimeError, isFetching: crimeLoading } = useGetRefreshStatus({
     query: { refetchInterval: 5 * 60 * 1000 },
@@ -62,11 +64,11 @@ export function DataAlertBanner({ dark = true }: Props) {
       level: "error",
       title: "Error al descargar datos de la Policía Nacional",
       message: refreshStatus.message ?? "El archivo AICRI no pudo descargarse. Se muestran datos de la última actualización exitosa.",
-      action: {
+      action: user?.isAdmin ? {
         label: "Forzar actualización",
         onClick: () => triggerCrimeRefresh(),
         loading: crimeRefreshing,
-      },
+      } : undefined,
     });
   } else if (refreshStatus?.lastRefreshed) {
     const ageMs = Date.now() - new Date(refreshStatus.lastRefreshed).getTime();
@@ -77,11 +79,11 @@ export function DataAlertBanner({ dark = true }: Props) {
         level: "warning",
         title: "Datos de delitos desactualizados",
         message: `Última actualización hace ${Math.floor(ageDays)} días. La Policía Nacional publica nuevos archivos mensualmente.`,
-        action: {
+        action: user?.isAdmin ? {
           label: "Actualizar ahora",
           onClick: () => triggerCrimeRefresh(),
           loading: crimeRefreshing,
-        },
+        } : undefined,
       });
     }
   }

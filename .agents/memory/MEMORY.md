@@ -1,1 +1,3 @@
 - [Render API PATCH build command](render-api-patch.md) — envSpecificDetails nesting required; top-level serviceDetails.buildCommand is silently ignored
+- [Render build log verification](render-build-log-verification.md) — query logs by service resource, not deploy ID, and read forward to capture build diagnostics
+- [Crime data sources on Render](crime-import-memory.md) — use small aggregated SIEDCO queries for current data; avoid full AICRI workbook imports in production
