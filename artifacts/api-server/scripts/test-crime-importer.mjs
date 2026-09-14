@@ -45,6 +45,11 @@ try {
               message: text("message"),
               recordCount: integer("record_count"),
             });
+            export const usersTable = pgTable("users", {
+              id: serial("id").primaryKey(),
+              email: text("email").notNull(),
+              passwordHash: text("password_hash").notNull(),
+            });
             export const pool = { connect() { throw new Error("Unexpected real pool access in importer test"); } };
             export const db = { transaction() { throw new Error("Unexpected real database access in importer test"); } };
           `,
@@ -69,7 +74,11 @@ try {
     }],
     sourcemap: "inline",
   });
-  const result = spawnSync(process.execPath, ["--test", output], { stdio: "inherit" });
+  const result = spawnSync(
+    process.execPath,
+    ["--expose-gc", "--test", "--test-isolation=none", output],
+    { stdio: "inherit" },
+  );
   process.exitCode = result.status ?? 1;
 } finally {
   await rm(directory, { recursive: true, force: true });

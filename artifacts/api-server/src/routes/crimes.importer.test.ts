@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -58,6 +58,43 @@ async function createXlsx(
   return { directory, file };
 }
 
+async function createLargeValidXlsx(rowCount: number): Promise<{ directory: string; file: string }> {
+  const directory = await mkdtemp(join(tmpdir(), "crime-xlsx-volume-"));
+  const worksheetDirectory = join(directory, "xl", "worksheets");
+  await mkdir(worksheetDirectory, { recursive: true });
+  await writeFile(join(directory, "xl", "sharedStrings.xml"), "<sst/>");
+
+  const worksheetPath = join(worksheetDirectory, "sheet1.xml");
+  const worksheet = await open(worksheetPath, "w");
+  try {
+    await worksheet.write("<worksheet><sheetData>");
+    await worksheet.write(
+      `<row r="1">${cell("A", 1, "DEPARTAMENTO")}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}</row>`,
+    );
+    const batch: string[] = [];
+    for (let index = 0; index < rowCount; index++) {
+      const rowNumber = index + 2;
+      const [crimeLabel] = crimeTypes[index % crimeTypes.length];
+      const month = (index % 7) + 1;
+      batch.push(
+        `<row r="${rowNumber}">${cell("A", rowNumber, "ANTIOQUIA")}${cell("B", rowNumber, crimeLabel)}${cell("C", rowNumber, String(month))}${cell("D", rowNumber, "1")}</row>`,
+      );
+      if (batch.length === 1_000) {
+        await worksheet.write(batch.join(""));
+        batch.length = 0;
+      }
+    }
+    if (batch.length > 0) await worksheet.write(batch.join(""));
+    await worksheet.write("</sheetData></worksheet>");
+  } finally {
+    await worksheet.close();
+  }
+
+  const file = join(directory, "fixture.xlsx");
+  await execFileAsync("zip", ["-q", "-r", file, "xl"], { cwd: directory });
+  return { directory, file };
+}
+
 test("lee filas normales y autocerradas y valida las 112 series requeridas", async () => {
   const rows = [
     `<row r="1">${cell("A", 1, "DEPARTAMENTO")}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}${cell("E", 1, "", true)}</row>`,
@@ -80,6 +117,35 @@ test("lee filas normales y autocerradas y valida las 112 series requeridas", asy
       }
     }
     assert.equal(parsed.sourceRows, 113);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
+test("procesa un XLSX grande sin retener la hoja completa en memoria", async () => {
+  const sourceRowCount = 100_000;
+  const memoryBudget = 64 * 1024 * 1024;
+  const fixture = await createLargeValidXlsx(sourceRowCount);
+  try {
+    assert.ok(global.gc, "La prueba de memoria requiere Node con --expose-gc");
+    global.gc();
+    const baseline = process.memoryUsage().heapUsed;
+    let peak = baseline;
+    const sampler = setInterval(() => {
+      peak = Math.max(peak, process.memoryUsage().heapUsed);
+    }, 2);
+    try {
+      const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+      peak = Math.max(peak, process.memoryUsage().heapUsed);
+      assert.equal(parsed.sourceRows, sourceRowCount);
+    } finally {
+      clearInterval(sampler);
+    }
+    const increase = peak - baseline;
+    assert.ok(
+      increase <= memoryBudget,
+      `El importador aumentó el heap ${Math.ceil(increase / 1024 / 1024)} MiB; presupuesto: ${memoryBudget / 1024 / 1024} MiB`,
+    );
   } finally {
     await rm(fixture.directory, { recursive: true, force: true });
   }
