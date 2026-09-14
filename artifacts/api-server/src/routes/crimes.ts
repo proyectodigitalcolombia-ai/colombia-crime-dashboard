@@ -3,6 +3,7 @@ import { db, pool } from "@workspace/db";
 import { crimeStatsTable, refreshLogTable } from "@workspace/db";
 import { eq, sql, desc, asc } from "drizzle-orm";
 import { logger } from "../lib/logger";
+import { requireAdmin } from "./auth";
 import * as XLSX from "xlsx";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -21,6 +22,7 @@ const MAX_SHARED_STRINGS_BYTES = 10 * 1024 * 1024;
 const MAX_WORKSHEET_XML_BYTES = 1024 * 1024 * 1024;
 const MAX_PENDING_ROW_XML_BYTES = 1024 * 1024;
 const CRIME_REFRESH_LOCK_ID = 2_026_083_001;
+const MANUAL_REFRESH_COOLDOWN_MS = 15 * 60 * 1000;
 const OFFICIAL_REGISTRO_YEAR = 2026;
 
 const POLICE_BASE = "https://www.policia.gov.co/sites/default/files";
@@ -1895,11 +1897,14 @@ router.get("/crimes/refresh-status", async (req, res) => {
   }
 });
 
-router.post("/crimes/refresh", async (req, res) => {
+router.post("/crimes/refresh", requireAdmin, async (req, res) => {
+  const userId = (req as typeof req & { userId: number }).userId;
+
   if (refreshState.status === "refreshing" || refreshInProgress) {
+    req.log.warn({ userId, reason: "refresh_in_progress" }, "Manual crime refresh rejected");
     const logs = await db.select().from(refreshLogTable).orderBy(desc(refreshLogTable.id)).limit(1);
     const log = logs[0];
-    return res.json({
+    return res.status(429).json({
       lastRefreshed: log?.lastRefreshed?.toISOString() ?? null,
       nextRefresh: log?.nextRefresh?.toISOString() ?? null,
       status: "refreshing",
@@ -1909,6 +1914,26 @@ router.post("/crimes/refresh", async (req, res) => {
     });
   }
 
+  const logs = await db.select().from(refreshLogTable).orderBy(desc(refreshLogTable.id)).limit(1);
+  const latestRefresh = logs[0];
+  const elapsedMs = latestRefresh?.lastRefreshed
+    ? Date.now() - latestRefresh.lastRefreshed.getTime()
+    : MANUAL_REFRESH_COOLDOWN_MS;
+
+  if (elapsedMs < MANUAL_REFRESH_COOLDOWN_MS) {
+    const retryAfterSeconds = Math.ceil((MANUAL_REFRESH_COOLDOWN_MS - elapsedMs) / 1000);
+    req.log.warn(
+      { userId, reason: "rate_limited", retryAfterSeconds },
+      "Manual crime refresh rejected",
+    );
+    res.setHeader("Retry-After", String(retryAfterSeconds));
+    return res.status(429).json({
+      error: "Actualización solicitada demasiado pronto",
+      retryAfterSeconds,
+    });
+  }
+
+  req.log.info({ userId }, "Manual crime refresh accepted");
   refreshData().catch((err) => req.log.error({ err }, "Refresh failed"));
 
   return res.json({

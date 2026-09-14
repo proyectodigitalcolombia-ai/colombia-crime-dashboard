@@ -543,7 +543,7 @@ export default function Dashboard() {
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }} className="print:hidden">
             {/* Refresh + dropdown */}
-            <div className="relative" ref={dropdownRef}>
+            {user?.isAdmin && <div className="relative" ref={dropdownRef}>
               <div style={{ display: "flex", alignItems: "center", borderRadius: "8px", overflow: "hidden", height: "32px", fontSize: "12px", background: isDark ? "rgba(255,255,255,0.06)" : "#f3f4f6", border: `1px solid ${isDark ? E.border : "rgba(0,0,0,0.08)"}` }}>
                 <button onClick={() => triggerRefresh()} disabled={loading} style={{ display: "flex", alignItems: "center", gap: "6px", padding: "0 10px", height: "100%", color: isDark ? "rgba(255,255,255,0.6)" : "#6b7280", background: "transparent", cursor: "pointer" }}>
                   <RefreshCw style={{ width: 13, height: 13 }} className={isSpinning ? "animate-spin" : ""} />
@@ -570,7 +570,7 @@ export default function Dashboard() {
                   ))}
                 </div>
               )}
-            </div>
+            </div>}
 
             <button onClick={() => window.print()} style={{ ...ctrlBtn, width: 32, height: 32 }} title="Exportar PDF">
               <Printer style={{ width: 13, height: 13 }} />

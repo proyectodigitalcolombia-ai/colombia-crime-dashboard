@@ -104,12 +104,46 @@ router.patch("/auth/config", async (req, res) => {
 /* ── Middleware reutilizable para rutas protegidas ── */
 export function requireAuth(req: any, res: any, next: any) {
   const token = extractToken(req);
-  if (!token) { res.status(401).json({ error: "No autenticado" }); return; }
+  if (!token) {
+    req.log?.warn({ reason: "missing_token" }, "Protected request rejected");
+    res.status(401).json({ error: "No autenticado" });
+    return;
+  }
   try {
     const payload = jwt.verify(token, JWT_SECRET) as { userId: number };
     req.userId = payload.userId;
     next();
   } catch {
+    req.log?.warn({ reason: "invalid_token" }, "Protected request rejected");
+    res.status(401).json({ error: "Token inválido o expirado" });
+  }
+}
+
+export async function requireAdmin(req: any, res: any, next: any) {
+  const token = extractToken(req);
+  if (!token) {
+    req.log?.warn({ reason: "missing_token" }, "Admin request rejected");
+    res.status(401).json({ error: "No autenticado" });
+    return;
+  }
+
+  try {
+    const payload = jwt.verify(token, JWT_SECRET) as { userId: number };
+    const [user] = await db
+      .select({ id: usersTable.id, isAdmin: usersTable.isAdmin })
+      .from(usersTable)
+      .where(eq(usersTable.id, payload.userId));
+
+    if (!user?.isAdmin) {
+      req.log?.warn({ userId: payload.userId, reason: "admin_required" }, "Admin request rejected");
+      res.status(403).json({ error: "Se requieren permisos de administrador" });
+      return;
+    }
+
+    req.userId = user.id;
+    next();
+  } catch {
+    req.log?.warn({ reason: "invalid_token" }, "Admin request rejected");
     res.status(401).json({ error: "Token inválido o expirado" });
   }
 }
