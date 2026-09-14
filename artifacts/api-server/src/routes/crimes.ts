@@ -596,13 +596,17 @@ function decodeXml(value: string): string {
     .replace(/&#(\d+);/g, (_, decimal: string) => String.fromCodePoint(parseInt(decimal, 10)));
 }
 
+function extractVisibleExcelText(xml: string): string {
+  const withoutPhoneticRuns = xml.replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/gi, "");
+  return [...withoutPhoneticRuns.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)]
+    .map((textMatch) => decodeXml(textMatch[1] ?? ""))
+    .join("");
+}
+
 function parseSharedStrings(xml: string): string[] {
   const strings: string[] = [];
   for (const match of xml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) {
-    const text = [...(match[1] ?? "").matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)]
-      .map((textMatch) => decodeXml(textMatch[1] ?? ""))
-      .join("");
-    strings.push(text);
+    strings.push(extractVisibleExcelText(match[1] ?? ""));
   }
   return strings;
 }
@@ -625,9 +629,7 @@ function parseExcelRow(xml: string, sharedStrings: string[]): StreamedExcelRow {
     const value = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i)?.[1];
     const decodedValue = value !== undefined
       ? decodeXml(value)
-      : [...body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)]
-          .map((textMatch) => decodeXml(textMatch[1] ?? ""))
-          .join("");
+      : extractVisibleExcelText(body);
     if (type === "s") {
       if (!/^\d+$/.test(decodedValue)) {
         throw new Error(

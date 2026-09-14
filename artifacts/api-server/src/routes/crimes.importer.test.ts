@@ -395,6 +395,54 @@ test("concatena en orden los fragmentos de texto enriquecido inline", async () =
   }
 });
 
+test("ignora anotaciones fonéticas en texto enriquecido inline", async () => {
+  const richTextHeader = '<c r="A1" t="inlineStr"><is><r><t>DEPARTA</t></r><rPh sb="0" eb="7"><t>duplicado</t></rPh><r><t>MENTO</t></r></is></c>';
+  const rows = [
+    `<row r="1">${richTextHeader}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}</row>`,
+  ];
+  let rowNumber = 2;
+  for (let month = 1; month <= 7; month++) {
+    for (const [label] of crimeTypes) {
+      rows.push(`<row r="${rowNumber}">${cell("A", rowNumber, "ANTIOQUIA")}${cell("B", rowNumber, label)}${cell("C", rowNumber, String(month))}${cell("D", rowNumber, "1")}</row>`);
+      rowNumber++;
+    }
+  }
+  const fixture = await createXlsx(
+    `<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`,
+    "<sst/>",
+    { sharedStrings: false },
+  );
+  try {
+    const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+    assert.equal(parsed.sourceRows, 112);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
+test("ignora anotaciones fonéticas en cadenas compartidas", async () => {
+  const rows = [
+    `<row r="1">${sharedCell("A", 1, 0)}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}</row>`,
+  ];
+  let rowNumber = 2;
+  for (let month = 1; month <= 7; month++) {
+    for (const [label] of crimeTypes) {
+      rows.push(`<row r="${rowNumber}">${cell("A", rowNumber, "ANTIOQUIA")}${cell("B", rowNumber, label)}${cell("C", rowNumber, String(month))}${cell("D", rowNumber, "1")}</row>`);
+      rowNumber++;
+    }
+  }
+  const fixture = await createXlsx(
+    `<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`,
+    '<sst><si><r><t>DEPARTA</t></r><rPh sb="0" eb="7"><t>duplicado</t></rPh><r><t>MENTO</t></r></si></sst>',
+  );
+  try {
+    const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+    assert.equal(parsed.sourceRows, 112);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
 test("mantiene errores claros para referencias de texto compartido inválidas", async () => {
   const invalidIndex = await createXlsx(
     '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></worksheet>',
