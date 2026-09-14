@@ -494,6 +494,39 @@ export async function readZipEntry(
   return Buffer.concat(chunks);
 }
 
+async function validateRegistroWorkbookStructure(filePath: string): Promise<void> {
+  const child = spawn("unzip", ["-Z1", filePath], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const completion = new Promise<number>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolve(code ?? 1));
+  });
+  let stdout = "";
+  let stderr = "";
+
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+
+  const exitCode = await completion;
+  if (exitCode !== 0) {
+    throw new Error(`El Excel oficial es un archivo ZIP dañado o ilegible${stderr ? `: ${stderr.trim()}` : ""}`);
+  }
+
+  const entries = new Set(stdout.split(/\r?\n/).filter(Boolean));
+  for (const entry of ["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"]) {
+    if (!entries.has(entry)) {
+      throw new Error(`El Excel oficial no contiene la entrada obligatoria ${entry}`);
+    }
+  }
+}
+
 function decodeXml(value: string): string {
   return value
     .replace(/&lt;/g, "<")
@@ -1061,6 +1094,7 @@ export async function parseRegistroFileStreaming(
   filePath: string,
   year: number,
 ): Promise<StreamedRegistroResult> {
+  await validateRegistroWorkbookStructure(filePath);
   const sharedStrings = parseSharedStrings(
     (await readZipEntry(
       filePath,

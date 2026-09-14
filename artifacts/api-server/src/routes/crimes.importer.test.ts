@@ -40,11 +40,19 @@ function cell(column: string, row: number, value: string, selfClosing = false): 
     : `<c r="${column}${row}" t="inlineStr"><is><t>${value}</t></is></c>`;
 }
 
-async function createXlsx(worksheet: string, sharedStrings = "<sst/>"): Promise<{ directory: string; file: string }> {
+async function createXlsx(
+  worksheet: string,
+  sharedStrings = "<sst/>",
+  entries: { sharedStrings?: boolean; sheet?: boolean } = {},
+): Promise<{ directory: string; file: string }> {
   const directory = await mkdtemp(join(tmpdir(), "crime-xlsx-"));
   await mkdir(join(directory, "xl", "worksheets"), { recursive: true });
-  await writeFile(join(directory, "xl", "sharedStrings.xml"), sharedStrings);
-  await writeFile(join(directory, "xl", "worksheets", "sheet1.xml"), worksheet);
+  if (entries.sharedStrings !== false) {
+    await writeFile(join(directory, "xl", "sharedStrings.xml"), sharedStrings);
+  }
+  if (entries.sheet !== false) {
+    await writeFile(join(directory, "xl", "worksheets", "sheet1.xml"), worksheet);
+  }
   const file = join(directory, "fixture.xlsx");
   await execFileAsync("zip", ["-q", "-r", file, "xl"], { cwd: directory });
   return { directory, file };
@@ -95,6 +103,51 @@ test("rechaza descargas declaradas o transmitidas por encima del límite", async
   await assert.rejects(downloadExcelToTemp("https://example.test/a.xlsx", { maxBytes: 10, fetchImpl: declared as typeof fetch }), /límite seguro/);
   const streamed = () => Promise.resolve(new Response("x".repeat(100)));
   await assert.rejects(downloadExcelToTemp("https://example.test/a.xlsx", { maxBytes: 10, fetchImpl: streamed as typeof fetch }), /límite seguro/);
+});
+
+test("rechaza ZIP dañados y conserva los datos vigentes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "crime-corrupt-xlsx-"));
+  const file = join(directory, "corrupt.xlsx");
+  const original = [{ year: 2026, marker: "vigente" }];
+  let stored = [...original];
+  const attemptPublish = async () => {
+    const parsed = await parseRegistroFileStreaming(file, 2026);
+    stored = parsed.rows;
+  };
+  await writeFile(file, "esto no es un archivo ZIP");
+  try {
+    await assert.rejects(attemptPublish(), /ZIP dañado o ilegible/);
+    assert.deepEqual(stored, original);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("rechaza XLSX sin entradas obligatorias y conserva los datos vigentes", async () => {
+  const worksheet = "<worksheet><sheetData/></worksheet>";
+  const withoutSharedStrings = await createXlsx(worksheet, "<sst/>", { sharedStrings: false });
+  const withoutSheet = await createXlsx(worksheet, "<sst/>", { sheet: false });
+  const original = [{ year: 2026, marker: "vigente" }];
+  let stored = [...original];
+  const attemptPublish = async (file: string) => {
+    const parsed = await parseRegistroFileStreaming(file, 2026);
+    stored = parsed.rows;
+  };
+  try {
+    await assert.rejects(
+      attemptPublish(withoutSharedStrings.file),
+      /entrada obligatoria xl\/sharedStrings\.xml/,
+    );
+    assert.deepEqual(stored, original);
+    await assert.rejects(
+      attemptPublish(withoutSheet.file),
+      /entrada obligatoria xl\/worksheets\/sheet1\.xml/,
+    );
+    assert.deepEqual(stored, original);
+  } finally {
+    await rm(withoutSharedStrings.directory, { recursive: true, force: true });
+    await rm(withoutSheet.directory, { recursive: true, force: true });
+  }
 });
 
 test("una inserción incompleta revierte la eliminación anterior", async () => {

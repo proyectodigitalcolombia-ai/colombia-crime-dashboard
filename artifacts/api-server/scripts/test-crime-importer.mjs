@@ -57,6 +57,14 @@ try {
           loader: "ts",
           contents: "export const logger = { info() {}, error() {}, warn() {}, debug() {} };",
         }));
+        build.onResolve({ filter: /^\.\/auth$/ }, () => ({
+          path: "auth-test-stub",
+          namespace: "test-stub",
+        }));
+        build.onLoad({ filter: /^auth-test-stub$/, namespace: "test-stub" }, () => ({
+          loader: "ts",
+          contents: "export const requireAdmin = (_req, _res, next) => next();",
+        }));
       },
     }],
     sourcemap: "inline",
