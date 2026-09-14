@@ -539,7 +539,9 @@ async function validateRegistroWorkbookStructure(
   const relationshipsXml = (
     await readZipEntry(filePath, "xl/_rels/workbook.xml.rels", 1024 * 1024)
   ).toString("utf8");
-  const sheetTag = workbookXml.match(/<sheet\b([^>]*?)\/?>/i)?.[1];
+  const sheetTag = workbookXml.match(
+    /<(?:[A-Za-z_][\w.-]*:)?sheet\b([^>]*?)\/?>/i,
+  )?.[1];
   const sheetRelationshipId = sheetTag
     ? extractXmlAttribute(sheetTag, "r:id")
     : undefined;
@@ -550,7 +552,9 @@ async function validateRegistroWorkbookStructure(
   }
 
   const relationships = [
-    ...relationshipsXml.matchAll(/<Relationship\b([^>]*?)\/?>/gi),
+    ...relationshipsXml.matchAll(
+      /<(?:[A-Za-z_][\w.-]*:)?Relationship\b([^>]*?)\/?>/gi,
+    ),
   ];
   const relationship = relationships.find(
     (match) =>

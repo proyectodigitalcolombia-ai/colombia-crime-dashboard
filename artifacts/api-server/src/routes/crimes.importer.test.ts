@@ -52,6 +52,7 @@ async function createXlsx(
     sheetEntry?: string;
     relationshipTarget?: string;
     attributeQuote?: "'" | '"';
+    prefixedMetadata?: boolean;
   } = {},
 ): Promise<{ directory: string; file: string }> {
   const directory = await mkdtemp(join(tmpdir(), "crime-xlsx-"));
@@ -61,13 +62,17 @@ async function createXlsx(
   const relationshipTarget =
     entries.relationshipTarget ?? sheetEntry.replace(/^xl\//, "");
   const quote = entries.attributeQuote ?? '"';
+  const sheetTag = entries.prefixedMetadata ? "x:sheet" : "sheet";
+  const relationshipTag = entries.prefixedMetadata
+    ? "pr:Relationship"
+    : "Relationship";
   await writeFile(
     join(directory, "xl", "workbook.xml"),
-    `<workbook xmlns:r=${quote}http://schemas.openxmlformats.org/officeDocument/2006/relationships${quote}><sheets><sheet name=${quote}Registro${quote} sheetId=${quote}1${quote} r:id=${quote}rId1${quote}/></sheets></workbook>`,
+    `<workbook xmlns:r=${quote}http://schemas.openxmlformats.org/officeDocument/2006/relationships${quote} xmlns:x=${quote}http://schemas.openxmlformats.org/spreadsheetml/2006/main${quote}><sheets><${sheetTag} name=${quote}Registro${quote} sheetId=${quote}1${quote} r:id=${quote}rId1${quote}/></sheets></workbook>`,
   );
   await writeFile(
     join(directory, "xl", "_rels", "workbook.xml.rels"),
-    `<Relationships><Relationship Id=${quote}rId1${quote} Type=${quote}http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet${quote} Target=${quote}${relationshipTarget}${quote}/></Relationships>`,
+    `<Relationships xmlns:pr=${quote}http://schemas.openxmlformats.org/package/2006/relationships${quote}><${relationshipTag} Id=${quote}rId1${quote} Type=${quote}http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet${quote} Target=${quote}${relationshipTarget}${quote}/></Relationships>`,
   );
   if (entries.sharedStrings !== false) {
     await writeFile(join(directory, "xl", "sharedStrings.xml"), sharedStrings);
@@ -225,7 +230,7 @@ test("lee filas normales y autocerradas y valida las 112 series requeridas", asy
   }
 });
 
-test("localiza una hoja renombrada mediante las relaciones del libro", async () => {
+test("localiza una hoja renombrada con etiquetas XML prefijadas", async () => {
   const rows = [
     `<row r="1">${cell("A", 1, "DEPARTAMENTO")}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}</row>`,
   ];
@@ -242,6 +247,7 @@ test("localiza una hoja renombrada mediante las relaciones del libro", async () 
     {
       sheetEntry: "xl/worksheets/hoja-renombrada.xml",
       relationshipTarget: "worksheets/hoja-renombrada.xml",
+      prefixedMetadata: true,
     },
   );
   try {
