@@ -370,6 +370,31 @@ test("acepta textos inline sin sharedStrings.xml", async () => {
   }
 });
 
+test("concatena en orden los fragmentos de texto enriquecido inline", async () => {
+  const richTextHeader = '<c r="A1" t="inlineStr"><is><r><t>DEPARTA</t></r><r><rPr><b/></rPr><t>MENTO</t></r></is></c>';
+  const rows = [
+    `<row r="1">${richTextHeader}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}</row>`,
+  ];
+  let rowNumber = 2;
+  for (let month = 1; month <= 7; month++) {
+    for (const [label] of crimeTypes) {
+      rows.push(`<row r="${rowNumber}">${cell("A", rowNumber, "ANTIOQUIA")}${cell("B", rowNumber, label)}${cell("C", rowNumber, String(month))}${cell("D", rowNumber, "1")}</row>`);
+      rowNumber++;
+    }
+  }
+  const fixture = await createXlsx(
+    `<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`,
+    "<sst/>",
+    { sharedStrings: false },
+  );
+  try {
+    const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+    assert.equal(parsed.sourceRows, 112);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
 test("mantiene errores claros para referencias de texto compartido inválidas", async () => {
   const invalidIndex = await createXlsx(
     '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></worksheet>',

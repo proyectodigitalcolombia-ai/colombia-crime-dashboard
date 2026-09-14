@@ -622,10 +622,12 @@ function parseExcelRow(xml: string, sharedStrings: string[]): StreamedExcelRow {
     if (!reference) continue;
 
     const type = attributes.match(/\bt="([^"]+)"/i)?.[1];
-    const rawValue = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i)?.[1]
-      ?? body.match(/<t\b[^>]*>([\s\S]*?)<\/t>/i)?.[1]
-      ?? "";
-    const decodedValue = decodeXml(rawValue);
+    const value = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i)?.[1];
+    const decodedValue = value !== undefined
+      ? decodeXml(value)
+      : [...body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)]
+          .map((textMatch) => decodeXml(textMatch[1] ?? ""))
+          .join("");
     if (type === "s") {
       if (!/^\d+$/.test(decodedValue)) {
         throw new Error(
