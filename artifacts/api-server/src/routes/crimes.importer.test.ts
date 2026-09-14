@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import test from "node:test";
+import {
+  acquireDatabaseRefreshLock,
+  downloadExcelToTemp,
+  parseRegistroFileStreaming,
+  readZipEntry,
+  replaceRowsForYear,
+  streamZipRows,
+} from "./crimes";
+
+const execFileAsync = promisify(execFile);
+const crimeTypes = [
+  ["HOMICIDIO (0101)", "homicidios"],
+  ["HOMICIDIO EN ACCIDENTE DE TRANSITO (10321)", "homicidios_transito"],
+  ["LESIONES PERSONALES (02011)", "lesiones_personales"],
+  ["LESIONES CULPOSAS EN ACCIDENTE (02019)", "lesiones_transito"],
+  ["VIOLENCIA INTRAFAMILIAR (02089)", "violencia_intrafamiliar"],
+  ["DELITOS SEXUALES (0301)", "delitos_sexuales"],
+  ["EXTORSION (02051)", "extorsion"],
+  ["AMENAZAS (02012)", "amenazas"],
+  ["HURTO A RESIDENCIA (05024)", "hurtos"],
+  ["HURTO A PERSONAS (05022)", "hurtos_personas"],
+  ["HURTO A AUTOMOTORES (050211)", "hurtos_automotores"],
+  ["HURTO A MOTOCICLETAS (050212)", "hurtos_motocicletas"],
+  ["HURTO A COMERCIO (05023)", "hurtos_comercio"],
+  ["PIRATERIA TERRESTRE (05040)", "pirateria_terrestre"],
+  ["SECUESTRO (020222)", "secuestros"],
+  ["TERRORISMO (0906)", "terrorismo"],
+] as const;
+
+function cell(column: string, row: number, value: string, selfClosing = false): string {
+  return selfClosing
+    ? `<c r="${column}${row}" t="inlineStr"/>`
+    : `<c r="${column}${row}" t="inlineStr"><is><t>${value}</t></is></c>`;
+}
+
+async function createXlsx(worksheet: string, sharedStrings = "<sst/>"): Promise<{ directory: string; file: string }> {
+  const directory = await mkdtemp(join(tmpdir(), "crime-xlsx-"));
+  await mkdir(join(directory, "xl", "worksheets"), { recursive: true });
+  await writeFile(join(directory, "xl", "sharedStrings.xml"), sharedStrings);
+  await writeFile(join(directory, "xl", "worksheets", "sheet1.xml"), worksheet);
+  const file = join(directory, "fixture.xlsx");
+  await execFileAsync("zip", ["-q", "-r", file, "xl"], { cwd: directory });
+  return { directory, file };
+}
+
+test("lee filas normales y autocerradas y valida las 112 series requeridas", async () => {
+  const rows = [
+    `<row r="1">${cell("A", 1, "DEPARTAMENTO")}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}${cell("E", 1, "", true)}</row>`,
+  ];
+  let rowNumber = 2;
+  for (let month = 1; month <= 7; month++) {
+    for (const [label] of crimeTypes) {
+      rows.push(`<row r="${rowNumber}">${cell("A", rowNumber, "ANTIOQUIA")}${cell("B", rowNumber, label)}${cell("C", rowNumber, String(month))}${cell("D", rowNumber, "1")}${cell("E", rowNumber, "", true)}</row>`);
+      rowNumber++;
+    }
+  }
+  rows.push(`<row r="${rowNumber}"/>`);
+  const fixture = await createXlsx(`<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`);
+  try {
+    const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+    const national = parsed.rows.filter((row) => row.department === "NACIONAL");
+    for (let month = 1; month <= 7; month++) {
+      for (const [, id] of crimeTypes) {
+        assert.ok(national.some((row) => row.month === month && row.crimeTypeId === id), `${month}/${id}`);
+      }
+    }
+    assert.equal(parsed.sourceRows, 113);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
+test("rechaza una fila, una entrada y una hoja que exceden sus límites", async () => {
+  const fixture = await createXlsx(`<worksheet><sheetData><row>${"x".repeat(200)}</row></sheetData></worksheet>`, `<sst>${"x".repeat(200)}</sst>`);
+  const truncated = await createXlsx(`<worksheet><sheetData><row>${"x".repeat(200)}`);
+  try {
+    await assert.rejects(readZipEntry(fixture.file, "xl/sharedStrings.xml", 32), /límite seguro/);
+    await assert.rejects(streamZipRows(truncated.file, "xl/worksheets/sheet1.xml", [], () => {}, { pendingRowBytes: 32 }), /fila del Excel/);
+    await assert.rejects(streamZipRows(fixture.file, "xl/worksheets/sheet1.xml", [], () => {}, { worksheetBytes: 32 }), /hoja del Excel/);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+    await rm(truncated.directory, { recursive: true, force: true });
+  }
+});
+
+test("rechaza descargas declaradas o transmitidas por encima del límite", async () => {
+  const declared = () => Promise.resolve(new Response("x", { headers: { "content-length": "100" } }));
+  await assert.rejects(downloadExcelToTemp("https://example.test/a.xlsx", { maxBytes: 10, fetchImpl: declared as typeof fetch }), /límite seguro/);
+  const streamed = () => Promise.resolve(new Response("x".repeat(100)));
+  await assert.rejects(downloadExcelToTemp("https://example.test/a.xlsx", { maxBytes: 10, fetchImpl: streamed as typeof fetch }), /límite seguro/);
+});
+
+test("una inserción incompleta revierte la eliminación anterior", async () => {
+  const original = [{ year: 2026, marker: "vigente" }];
+  let stored = [...original];
+  const database = {
+    async transaction(callback: (tx: any) => Promise<void>) {
+      const snapshot = [...stored];
+      const tx = {
+        delete: () => ({ where: async () => { stored = []; } }),
+        insert: () => ({ values: async () => { throw new Error("falló inserción"); } }),
+      };
+      try {
+        await callback(tx);
+      } catch (error) {
+        stored = snapshot;
+        throw error;
+      }
+    },
+  };
+  await assert.rejects(replaceRowsForYear(2026, [{
+    year: 2026, month: 1, crimeTypeId: "homicidios", crimeTypeName: "Homicidios", department: "NACIONAL", count: 1,
+  }], database as any), /falló inserción/);
+  assert.deepEqual(stored, original);
+});
+
+test("dos intentos concurrentes no adquieren el bloqueo distribuido", async () => {
+  let locked = false;
+  const releases: string[] = [];
+  const connectionPool = {
+    async connect() {
+      return {
+        async query(statement: string) {
+          if (statement.includes("pg_try_advisory_lock")) {
+            if (locked) return { rows: [{ acquired: false }] };
+            locked = true;
+            return { rows: [{ acquired: true }] };
+          }
+          locked = false;
+          return { rows: [] };
+        },
+        release() { releases.push("released"); },
+      };
+    },
+  };
+  const [first, second] = await Promise.all([
+    acquireDatabaseRefreshLock(connectionPool as any),
+    acquireDatabaseRefreshLock(connectionPool as any),
+  ]);
+  assert.ok(first);
+  assert.equal(second, null);
+  assert.equal(releases.length, 1);
+  await first!.query("SELECT pg_advisory_unlock($1)", [1]);
+  first!.release();
+});

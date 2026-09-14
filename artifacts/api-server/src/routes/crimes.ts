@@ -367,8 +367,10 @@ function normalizeRefreshSource(value: unknown): RefreshSource {
     : "unknown";
 }
 
-async function acquireDatabaseRefreshLock() {
-  const client = await pool.connect() as DatabaseRefreshLockClient;
+export async function acquireDatabaseRefreshLock(
+  connectionPool: Pick<typeof pool, "connect"> = pool,
+) {
+  const client = await connectionPool.connect() as DatabaseRefreshLockClient;
   try {
     const result = await client.query(
       "SELECT pg_try_advisory_lock($1) AS acquired",
@@ -396,14 +398,22 @@ async function releaseDatabaseRefreshLock(
   }
 }
 
-async function downloadExcelToTemp(url: string): Promise<{ directory: string; filePath: string }> {
+export async function downloadExcelToTemp(
+  url: string,
+  options: {
+    maxBytes?: number;
+    fetchImpl?: typeof fetch;
+  } = {},
+): Promise<{ directory: string; filePath: string }> {
+  const maxBytes = options.maxBytes ?? MAX_EXCEL_DOWNLOAD_BYTES;
+  const fetchImpl = options.fetchImpl ?? fetch;
   const directory = await mkdtemp(join(tmpdir(), "safenode-crimes-"));
   const filePath = join(directory, "official.xlsx");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 90_000);
 
   try {
-    const response = await fetch(url, {
+    const response = await fetchImpl(url, {
       signal: controller.signal,
       headers: {
         "User-Agent": "Mozilla/5.0 (compatible; StatsCrawler/1.0)",
@@ -417,7 +427,7 @@ async function downloadExcelToTemp(url: string): Promise<{ directory: string; fi
       throw new Error("La respuesta oficial no contiene un archivo descargable");
     }
     const declaredSize = Number(response.headers.get("content-length") ?? 0);
-    if (declaredSize > MAX_EXCEL_DOWNLOAD_BYTES) {
+    if (declaredSize > maxBytes) {
       throw new Error("El Excel oficial supera el límite seguro de descarga");
     }
 
@@ -425,7 +435,7 @@ async function downloadExcelToTemp(url: string): Promise<{ directory: string; fi
     const sizeLimiter = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         downloadedBytes += chunk.length;
-        if (downloadedBytes > MAX_EXCEL_DOWNLOAD_BYTES) {
+        if (downloadedBytes > maxBytes) {
           callback(new Error("El Excel oficial supera el límite seguro de descarga"));
           return;
         }
@@ -446,7 +456,7 @@ async function downloadExcelToTemp(url: string): Promise<{ directory: string; fi
   }
 }
 
-async function readZipEntry(
+export async function readZipEntry(
   filePath: string,
   entry: string,
   maxBytes: number,
@@ -534,12 +544,18 @@ function parseExcelRow(xml: string, sharedStrings: string[]): StreamedExcelRow {
   return { cells };
 }
 
-async function streamZipRows(
+export async function streamZipRows(
   filePath: string,
   entry: string,
   sharedStrings: string[],
   onRow: (row: StreamedExcelRow) => void,
+  limits: {
+    worksheetBytes?: number;
+    pendingRowBytes?: number;
+  } = {},
 ): Promise<void> {
+  const worksheetBytes = limits.worksheetBytes ?? MAX_WORKSHEET_XML_BYTES;
+  const pendingRowBytes = limits.pendingRowBytes ?? MAX_PENDING_ROW_XML_BYTES;
   const child = spawn("unzip", ["-p", filePath, entry], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -575,7 +591,7 @@ async function streamZipRows(
         pendingXml = pendingXml.slice(-16);
       }
     }
-    if (Buffer.byteLength(pendingXml, "utf8") > MAX_PENDING_ROW_XML_BYTES) {
+    if (Buffer.byteLength(pendingXml, "utf8") > pendingRowBytes) {
       throw new Error("Una fila del Excel supera el límite seguro de memoria");
     }
   };
@@ -584,7 +600,7 @@ async function streamZipRows(
     for await (const chunk of child.stdout) {
       const buffer = Buffer.from(chunk);
       decompressedBytes += buffer.length;
-      if (decompressedBytes > MAX_WORKSHEET_XML_BYTES) {
+      if (decompressedBytes > worksheetBytes) {
         child.kill();
         throw new Error("La hoja del Excel supera el límite seguro de descompresión");
       }
@@ -1252,12 +1268,25 @@ async function saveRows(rows: ParsedRow[]): Promise<number> {
   return saved;
 }
 
-async function replaceRowsForYear(year: number, rows: ParsedRow[]): Promise<number> {
+interface CrimeRowsTransaction {
+  delete: typeof db.delete;
+  insert: typeof db.insert;
+}
+
+interface CrimeRowsDatabase {
+  transaction: (callback: (tx: CrimeRowsTransaction) => Promise<void>) => Promise<unknown>;
+}
+
+export async function replaceRowsForYear(
+  year: number,
+  rows: ParsedRow[],
+  database: CrimeRowsDatabase = db,
+): Promise<number> {
   if (rows.length === 0) {
     throw new Error(`No hay datos validados para reemplazar ${year}`);
   }
 
-  await db.transaction(async (tx) => {
+  await database.transaction(async (tx) => {
     await tx.delete(crimeStatsTable).where(eq(crimeStatsTable.year, year));
     const batchSize = 100;
     for (let i = 0; i < rows.length; i += batchSize) {
