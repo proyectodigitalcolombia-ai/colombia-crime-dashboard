@@ -596,16 +596,31 @@ function decodeXml(value: string): string {
     .replace(/&#(\d+);/g, (_, decimal: string) => String.fromCodePoint(parseInt(decimal, 10)));
 }
 
+const spreadsheetMlTag = (localName: string): string =>
+  `(?:[^\\s<>/"'=:]+:)?${localName}`;
+
 function extractVisibleExcelText(xml: string): string {
-  const withoutPhoneticRuns = xml.replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/gi, "");
-  return [...withoutPhoneticRuns.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)]
+  const phoneticRunPattern = new RegExp(
+    `<${spreadsheetMlTag("rPh")}\\b[^>]*>[\\s\\S]*?<\\/${spreadsheetMlTag("rPh")}>`,
+    "gi",
+  );
+  const textPattern = new RegExp(
+    `<${spreadsheetMlTag("t")}\\b[^>]*>([\\s\\S]*?)<\\/${spreadsheetMlTag("t")}>`,
+    "gi",
+  );
+  const withoutPhoneticRuns = xml.replace(phoneticRunPattern, "");
+  return [...withoutPhoneticRuns.matchAll(textPattern)]
     .map((textMatch) => decodeXml(textMatch[1] ?? ""))
     .join("");
 }
 
 function parseSharedStrings(xml: string): string[] {
   const strings: string[] = [];
-  for (const match of xml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)) {
+  const sharedStringPattern = new RegExp(
+    `<${spreadsheetMlTag("si")}\\b[^>]*>([\\s\\S]*?)<\\/${spreadsheetMlTag("si")}>`,
+    "gi",
+  );
+  for (const match of xml.matchAll(sharedStringPattern)) {
     strings.push(extractVisibleExcelText(match[1] ?? ""));
   }
   return strings;
@@ -617,7 +632,14 @@ interface StreamedExcelRow {
 
 function parseExcelRow(xml: string, sharedStrings: string[]): StreamedExcelRow {
   const cells: Record<string, string> = {};
-  const cellPattern = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+  const cellPattern = new RegExp(
+    `<${spreadsheetMlTag("c")}\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${spreadsheetMlTag("c")}>)`,
+    "gi",
+  );
+  const valuePattern = new RegExp(
+    `<${spreadsheetMlTag("v")}\\b[^>]*>([\\s\\S]*?)<\\/${spreadsheetMlTag("v")}>`,
+    "i",
+  );
 
   for (const match of xml.matchAll(cellPattern)) {
     const attributes = match[1] ?? "";
@@ -626,7 +648,7 @@ function parseExcelRow(xml: string, sharedStrings: string[]): StreamedExcelRow {
     if (!reference) continue;
 
     const type = attributes.match(/\bt="([^"]+)"/i)?.[1];
-    const value = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i)?.[1];
+    const value = body.match(valuePattern)?.[1];
     const decodedValue = value !== undefined
       ? decodeXml(value)
       : extractVisibleExcelText(body);
@@ -682,7 +704,11 @@ export async function streamZipRows(
 
   const consume = (chunk: string) => {
     pendingXml += chunk;
-    const rowPattern = /<row\b[^>]*(?:\/>|>[\s\S]*?<\/row>)/g;
+    const rowPattern = new RegExp(
+      `<${spreadsheetMlTag("row")}\\b[^>]*(?:\\/>|>[\\s\\S]*?<\\/${spreadsheetMlTag("row")}>)`,
+      "gi",
+    );
+    const rowStartPattern = new RegExp(`<${spreadsheetMlTag("row")}\\b`, "gi");
     let consumed = 0;
     for (const match of pendingXml.matchAll(rowPattern)) {
       onRow(parseExcelRow(match[0], sharedStrings));
@@ -691,11 +717,17 @@ export async function streamZipRows(
     if (consumed > 0) {
       pendingXml = pendingXml.slice(consumed);
     } else {
-      const possibleRowStart = pendingXml.lastIndexOf("<row");
+      let possibleRowStart = -1;
+      for (const match of pendingXml.matchAll(rowStartPattern)) {
+        possibleRowStart = match.index ?? -1;
+      }
       if (possibleRowStart > 0) {
         pendingXml = pendingXml.slice(possibleRowStart);
       } else if (possibleRowStart < 0 && pendingXml.length > 16) {
-        pendingXml = pendingXml.slice(-16);
+        const possibleTagStart = pendingXml.lastIndexOf("<");
+        pendingXml = possibleTagStart >= 0
+          ? pendingXml.slice(possibleTagStart)
+          : pendingXml.slice(-16);
       }
     }
     if (Buffer.byteLength(pendingXml, "utf8") > pendingRowBytes) {

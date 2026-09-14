@@ -443,6 +443,57 @@ test("ignora anotaciones fonéticas en cadenas compartidas", async () => {
   }
 });
 
+test("acepta celdas inline con etiquetas SpreadsheetML prefijadas", async () => {
+  const prefixedHeader = [
+    '<x:c r="A1" t="inlineStr"><x:is><x:r><x:t>DEPARTA</x:t></x:r><x:rPh sb="0" eb="7"><x:t>duplicado</x:t></x:rPh><x:r><x:t>MENTO</x:t></x:r></x:is></x:c>',
+    '<x:c r="B1" t="inlineStr"><x:is><x:t>DELITOS</x:t></x:is></x:c>',
+    '<x:c r="C1" t="inlineStr"><x:is><x:t>MES</x:t></x:is></x:c>',
+    '<x:c r="D1" t="inlineStr"><x:is><x:t>CANTIDAD</x:t></x:is></x:c>',
+  ].join("");
+  const rows = [`<x:row r="1">${prefixedHeader}</x:row>`];
+  let rowNumber = 2;
+  for (let month = 1; month <= 7; month++) {
+    for (const [label] of crimeTypes) {
+      rows.push(`<x:row r="${rowNumber}">${cell("A", rowNumber, "ANTIOQUIA")}${cell("B", rowNumber, label)}${cell("C", rowNumber, String(month))}${cell("D", rowNumber, "1")}</x:row>`);
+      rowNumber++;
+    }
+  }
+  const fixture = await createXlsx(
+    `<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData>${rows.join("")}</x:sheetData></x:worksheet>`,
+    "<sst/>",
+    { sharedStrings: false },
+  );
+  try {
+    const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+    assert.equal(parsed.sourceRows, 112);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
+test("acepta cadenas compartidas con etiquetas SpreadsheetML prefijadas", async () => {
+  const rows = [
+    '<x:row r="1"><x:c r="A1" t="s"><x:v>0</x:v></x:c><x:c r="B1" t="inlineStr"><x:is><x:t>DELITOS</x:t></x:is></x:c><x:c r="C1" t="inlineStr"><x:is><x:t>MES</x:t></x:is></x:c><x:c r="D1" t="inlineStr"><x:is><x:t>CANTIDAD</x:t></x:is></x:c></x:row>',
+  ];
+  let rowNumber = 2;
+  for (let month = 1; month <= 7; month++) {
+    for (const [label] of crimeTypes) {
+      rows.push(`<x:row r="${rowNumber}">${cell("A", rowNumber, "ANTIOQUIA")}${cell("B", rowNumber, label)}${cell("C", rowNumber, String(month))}${cell("D", rowNumber, "1")}</x:row>`);
+      rowNumber++;
+    }
+  }
+  const fixture = await createXlsx(
+    `<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData>${rows.join("")}</x:sheetData></x:worksheet>`,
+    '<x:sst xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:si><x:r><x:t>DEPARTA</x:t></x:r><x:rPh sb="0" eb="7"><x:t>duplicado</x:t></x:rPh><x:r><x:t>MENTO</x:t></x:r></x:si></x:sst>',
+  );
+  try {
+    const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+    assert.equal(parsed.sourceRows, 112);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
 test("mantiene errores claros para referencias de texto compartido inválidas", async () => {
   const invalidIndex = await createXlsx(
     '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></worksheet>',
