@@ -494,7 +494,14 @@ export async function readZipEntry(
   return Buffer.concat(chunks);
 }
 
-async function validateRegistroWorkbookStructure(filePath: string): Promise<string> {
+interface RegistroWorkbookStructure {
+  worksheetEntry: string;
+  hasSharedStrings: boolean;
+}
+
+async function validateRegistroWorkbookStructure(
+  filePath: string,
+): Promise<RegistroWorkbookStructure> {
   const child = spawn("unzip", ["-Z1", filePath], {
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -520,11 +527,7 @@ async function validateRegistroWorkbookStructure(filePath: string): Promise<stri
   }
 
   const entries = new Set(stdout.split(/\r?\n/).filter(Boolean));
-  for (const entry of [
-    "xl/sharedStrings.xml",
-    "xl/workbook.xml",
-    "xl/_rels/workbook.xml.rels",
-  ]) {
+  for (const entry of ["xl/workbook.xml", "xl/_rels/workbook.xml.rels"]) {
     if (!entries.has(entry)) {
       throw new Error(`El Excel oficial no contiene la entrada obligatoria ${entry}`);
     }
@@ -576,7 +579,10 @@ async function validateRegistroWorkbookStructure(filePath: string): Promise<stri
     );
   }
 
-  return normalizedTarget;
+  return {
+    worksheetEntry: normalizedTarget,
+    hasSharedStrings: entries.has("xl/sharedStrings.xml"),
+  };
 }
 
 function decodeXml(value: string): string {
@@ -621,8 +627,18 @@ function parseExcelRow(xml: string, sharedStrings: string[]): StreamedExcelRow {
       ?? "";
     const decodedValue = decodeXml(rawValue);
     if (type === "s") {
+      if (!/^\d+$/.test(decodedValue)) {
+        throw new Error(
+          `La celda ${reference} contiene una referencia de texto compartido inválida (${decodedValue || "vacía"})`,
+        );
+      }
       const sharedIndex = Number(decodedValue);
-      cells[reference] = sharedStrings[sharedIndex] ?? "";
+      if (sharedIndex >= sharedStrings.length) {
+        throw new Error(
+          `La celda ${reference} referencia el texto compartido ${sharedIndex}, pero no existe`,
+        );
+      }
+      cells[reference] = sharedStrings[sharedIndex];
     } else {
       cells[reference] = decodedValue;
     }
@@ -1146,14 +1162,19 @@ export async function parseRegistroFileStreaming(
   filePath: string,
   year: number,
 ): Promise<StreamedRegistroResult> {
-  const worksheetEntry = await validateRegistroWorkbookStructure(filePath);
-  const sharedStrings = parseSharedStrings(
-    (await readZipEntry(
-      filePath,
-      "xl/sharedStrings.xml",
-      MAX_SHARED_STRINGS_BYTES,
-    )).toString("utf8"),
-  );
+  const { worksheetEntry, hasSharedStrings } =
+    await validateRegistroWorkbookStructure(filePath);
+  const sharedStrings = hasSharedStrings
+    ? parseSharedStrings(
+        (
+          await readZipEntry(
+            filePath,
+            "xl/sharedStrings.xml",
+            MAX_SHARED_STRINGS_BYTES,
+          )
+        ).toString("utf8"),
+      )
+    : [];
   const aggregate = new Map<string, ParsedRow>();
   const departments = new Set<string>();
   const months = new Set<number>();

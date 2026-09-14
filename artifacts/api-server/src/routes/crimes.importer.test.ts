@@ -239,9 +239,57 @@ test("rechaza ZIP dañados y conserva los datos vigentes", async () => {
   }
 });
 
-test("rechaza XLSX sin entradas obligatorias y conserva los datos vigentes", async () => {
+test("acepta textos inline sin sharedStrings.xml", async () => {
+  const rows = [
+    `<row r="1">${cell("A", 1, "DEPARTAMENTO")}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}</row>`,
+  ];
+  let rowNumber = 2;
+  for (let month = 1; month <= 7; month++) {
+    for (const [label] of crimeTypes) {
+      rows.push(`<row r="${rowNumber}">${cell("A", rowNumber, "ANTIOQUIA")}${cell("B", rowNumber, label)}${cell("C", rowNumber, String(month))}${cell("D", rowNumber, "1")}</row>`);
+      rowNumber++;
+    }
+  }
+  const fixture = await createXlsx(
+    `<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`,
+    "<sst/>",
+    { sharedStrings: false },
+  );
+  try {
+    const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+    assert.equal(parsed.sourceRows, 112);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
+test("mantiene errores claros para referencias de texto compartido inválidas", async () => {
+  const invalidIndex = await createXlsx(
+    '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c></row></sheetData></worksheet>',
+    "<sst><si><t>DEPARTAMENTO</t></si></sst>",
+  );
+  const missingTable = await createXlsx(
+    '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>',
+    "<sst/>",
+    { sharedStrings: false },
+  );
+  try {
+    await assert.rejects(
+      parseRegistroFileStreaming(invalidIndex.file, 2026),
+      /referencia el texto compartido 1, pero no existe/,
+    );
+    await assert.rejects(
+      parseRegistroFileStreaming(missingTable.file, 2026),
+      /referencia el texto compartido 0, pero no existe/,
+    );
+  } finally {
+    await rm(invalidIndex.directory, { recursive: true, force: true });
+    await rm(missingTable.directory, { recursive: true, force: true });
+  }
+});
+
+test("rechaza XLSX sin la hoja obligatoria y conserva los datos vigentes", async () => {
   const worksheet = "<worksheet><sheetData/></worksheet>";
-  const withoutSharedStrings = await createXlsx(worksheet, "<sst/>", { sharedStrings: false });
   const withoutSheet = await createXlsx(worksheet, "<sst/>", { sheet: false });
   const original = [{ year: 2026, marker: "vigente" }];
   let stored = [...original];
@@ -251,17 +299,11 @@ test("rechaza XLSX sin entradas obligatorias y conserva los datos vigentes", asy
   };
   try {
     await assert.rejects(
-      attemptPublish(withoutSharedStrings.file),
-      /entrada obligatoria xl\/sharedStrings\.xml/,
-    );
-    assert.deepEqual(stored, original);
-    await assert.rejects(
       attemptPublish(withoutSheet.file),
       /declara la hoja xl\/worksheets\/sheet1\.xml, pero esa entrada no existe/,
     );
     assert.deepEqual(stored, original);
   } finally {
-    await rm(withoutSharedStrings.directory, { recursive: true, force: true });
     await rm(withoutSheet.directory, { recursive: true, force: true });
   }
 });
