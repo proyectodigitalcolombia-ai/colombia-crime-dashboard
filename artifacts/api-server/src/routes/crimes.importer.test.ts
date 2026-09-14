@@ -40,6 +40,9 @@ function cell(column: string, row: number, value: string, selfClosing = false): 
     : `<c r="${column}${row}" t="inlineStr"><is><t>${value}</t></is></c>`;
 }
 
+function sharedCell(column: string, row: number, index: number): string {
+  return `<c r="${column}${row}" t="s"><v>${index}</v></c>`;
+}
 async function createXlsx(
   worksheet: string,
   sharedStrings = "<sst/>",
@@ -121,6 +124,78 @@ async function createLargeValidXlsx(rowCount: number): Promise<{ directory: stri
   return { directory, file };
 }
 
+async function createLargeSharedStringsXlsx(rowCount: number): Promise<{ directory: string; file: string }> {
+  const directory = await mkdtemp(join(tmpdir(), "crime-xlsx-shared-strings-"));
+  const worksheetDirectory = join(directory, "xl", "worksheets");
+  await mkdir(worksheetDirectory, { recursive: true });
+  await mkdir(join(directory, "xl", "_rels"), { recursive: true });
+  await writeFile(
+    join(directory, "xl", "workbook.xml"),
+    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Registro" sheetId="1" r:id="rId1"/></sheets></workbook>',
+  );
+  await writeFile(
+    join(directory, "xl", "_rels", "workbook.xml.rels"),
+    '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+  );
+
+  const fixedStrings = [
+    "DEPARTAMENTO",
+    "DELITOS",
+    "MES",
+    "CANTIDAD",
+    "ANTIOQUIA",
+    ...crimeTypes.map(([label]) => label),
+  ];
+  const sharedStringsPath = join(directory, "xl", "sharedStrings.xml");
+  const sharedStrings = await open(sharedStringsPath, "w");
+  try {
+    await sharedStrings.write(`<sst count="${fixedStrings.length + rowCount}" uniqueCount="${fixedStrings.length + rowCount}">`);
+    await sharedStrings.write(fixedStrings.map((value) => `<si><t>${value}</t></si>`).join(""));
+    const batch: string[] = [];
+    for (let index = 0; index < rowCount; index++) {
+      batch.push(`<si><t>texto-compartido-${String(index).padStart(6, "0")}-${"x".repeat(64)}</t></si>`);
+      if (batch.length === 1_000) {
+        await sharedStrings.write(batch.join(""));
+        batch.length = 0;
+      }
+    }
+    if (batch.length > 0) await sharedStrings.write(batch.join(""));
+    await sharedStrings.write("</sst>");
+  } finally {
+    await sharedStrings.close();
+  }
+
+  const worksheetPath = join(worksheetDirectory, "sheet1.xml");
+  const worksheet = await open(worksheetPath, "w");
+  try {
+    await worksheet.write("<worksheet><sheetData>");
+    await worksheet.write(
+      `<row r="1">${sharedCell("A", 1, 0)}${sharedCell("B", 1, 1)}${sharedCell("C", 1, 2)}${sharedCell("D", 1, 3)}</row>`,
+    );
+    const batch: string[] = [];
+    for (let index = 0; index < rowCount; index++) {
+      const rowNumber = index + 2;
+      const crimeIndex = 5 + (index % crimeTypes.length);
+      const fillerIndex = fixedStrings.length + index;
+      batch.push(
+        `<row r="${rowNumber}">${sharedCell("A", rowNumber, 4)}${sharedCell("B", rowNumber, crimeIndex)}${cell("C", rowNumber, String((index % 7) + 1))}${cell("D", rowNumber, "1")}${sharedCell("E", rowNumber, fillerIndex)}</row>`,
+      );
+      if (batch.length === 1_000) {
+        await worksheet.write(batch.join(""));
+        batch.length = 0;
+      }
+    }
+    if (batch.length > 0) await worksheet.write(batch.join(""));
+    await worksheet.write("</sheetData></worksheet>");
+  } finally {
+    await worksheet.close();
+  }
+
+  const file = join(directory, "fixture.xlsx");
+  await execFileAsync("zip", ["-q", "-r", file, "xl"], { cwd: directory });
+  return { directory, file };
+}
+
 test("lee filas normales y autocerradas y valida las 112 series requeridas", async () => {
   const rows = [
     `<row r="1">${cell("A", 1, "DEPARTAMENTO")}${cell("B", 1, "DELITOS")}${cell("C", 1, "MES")}${cell("D", 1, "CANTIDAD")}${cell("E", 1, "", true)}</row>`,
@@ -162,7 +237,10 @@ test("localiza una hoja renombrada mediante las relaciones del libro", async () 
   const fixture = await createXlsx(
     `<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`,
     "<sst/>",
-    { sheetEntry: "xl/worksheets/datos-oficiales.xml" },
+    {
+      sheetEntry: "xl/worksheets/hoja-renombrada.xml",
+      relationshipTarget: "worksheets/hoja-renombrada.xml",
+    },
   );
   try {
     const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
@@ -201,6 +279,35 @@ test("procesa un XLSX grande sin retener la hoja completa en memoria", async () 
   }
 });
 
+test("procesa una tabla sharedStrings grande dentro del presupuesto de memoria", async () => {
+  const sourceRowCount = 60_000;
+  const memoryBudget = 96 * 1024 * 1024;
+  const fixture = await createLargeSharedStringsXlsx(sourceRowCount);
+  try {
+    assert.ok(global.gc, "La prueba de memoria requiere Node con --expose-gc");
+    global.gc();
+    const baseline = process.memoryUsage().heapUsed;
+    let peak = baseline;
+    const sampler = setInterval(() => {
+      peak = Math.max(peak, process.memoryUsage().heapUsed);
+    }, 2);
+    try {
+      const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+      peak = Math.max(peak, process.memoryUsage().heapUsed);
+      assert.equal(parsed.sourceRows, sourceRowCount);
+    } finally {
+      clearInterval(sampler);
+    }
+    const increase = peak - baseline;
+    assert.ok(
+      increase <= memoryBudget,
+      `La tabla sharedStrings aumentó el heap ${Math.ceil(increase / 1024 / 1024)} MiB; presupuesto: ${memoryBudget / 1024 / 1024} MiB`,
+    );
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
 test("rechaza una fila, una entrada y una hoja que exceden sus límites", async () => {
   const fixture = await createXlsx(`<worksheet><sheetData><row>${"x".repeat(200)}</row></sheetData></worksheet>`, `<sst>${"x".repeat(200)}</sst>`);
   const truncated = await createXlsx(`<worksheet><sheetData><row>${"x".repeat(200)}`);
@@ -226,7 +333,7 @@ test("rechaza ZIP dañados y conserva los datos vigentes", async () => {
   const file = join(directory, "corrupt.xlsx");
   const original = [{ year: 2026, marker: "vigente" }];
   let stored = [...original];
-  const attemptPublish = async () => {
+  const attemptPublish = async (file: string) => {
     const parsed = await parseRegistroFileStreaming(file, 2026);
     stored = parsed.rows;
   };
