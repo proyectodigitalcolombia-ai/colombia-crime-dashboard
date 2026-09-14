@@ -51,6 +51,7 @@ async function createXlsx(
     sheet?: boolean;
     sheetEntry?: string;
     relationshipTarget?: string;
+    attributeQuote?: "'" | '"';
   } = {},
 ): Promise<{ directory: string; file: string }> {
   const directory = await mkdtemp(join(tmpdir(), "crime-xlsx-"));
@@ -59,13 +60,14 @@ async function createXlsx(
   const sheetEntry = entries.sheetEntry ?? "xl/worksheets/sheet1.xml";
   const relationshipTarget =
     entries.relationshipTarget ?? sheetEntry.replace(/^xl\//, "");
+  const quote = entries.attributeQuote ?? '"';
   await writeFile(
     join(directory, "xl", "workbook.xml"),
-    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Registro" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    `<workbook xmlns:r=${quote}http://schemas.openxmlformats.org/officeDocument/2006/relationships${quote}><sheets><sheet name=${quote}Registro${quote} sheetId=${quote}1${quote} r:id=${quote}rId1${quote}/></sheets></workbook>`,
   );
   await writeFile(
     join(directory, "xl", "_rels", "workbook.xml.rels"),
-    `<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="${relationshipTarget}"/></Relationships>`,
+    `<Relationships><Relationship Id=${quote}rId1${quote} Type=${quote}http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet${quote} Target=${quote}${relationshipTarget}${quote}/></Relationships>`,
   );
   if (entries.sharedStrings !== false) {
     await writeFile(join(directory, "xl", "sharedStrings.xml"), sharedStrings);
@@ -241,6 +243,32 @@ test("localiza una hoja renombrada mediante las relaciones del libro", async () 
       sheetEntry: "xl/worksheets/hoja-renombrada.xml",
       relationshipTarget: "worksheets/hoja-renombrada.xml",
     },
+  );
+  try {
+    const parsed = await parseRegistroFileStreaming(fixture.file, 2026);
+    assert.equal(parsed.sourceRows, 112);
+  } finally {
+    await rm(fixture.directory, { recursive: true, force: true });
+  }
+});
+
+test("acepta referencias, tipos y relaciones XML con comillas simples", async () => {
+  const rows = [
+    "<row r='1'><c r='A1' t='inlineStr'><is><t>DEPARTAMENTO</t></is></c><c r='B1' t='s'><v>0</v></c><c r='C1' t='inlineStr'><is><t>MES</t></is></c><c r='D1' t='inlineStr'><is><t>CANTIDAD</t></is></c></row>",
+  ];
+  let rowNumber = 2;
+  for (let month = 1; month <= 7; month++) {
+    for (const [label] of crimeTypes) {
+      rows.push(
+        `<row r='${rowNumber}'><c r='A${rowNumber}' t='inlineStr'><is><t>ANTIOQUIA</t></is></c><c r='B${rowNumber}' t='inlineStr'><is><t>${label}</t></is></c><c r='C${rowNumber}' t='inlineStr'><is><t>${month}</t></is></c><c r='D${rowNumber}' t='inlineStr'><is><t>1</t></is></c></row>`,
+      );
+      rowNumber++;
+    }
+  }
+  const fixture = await createXlsx(
+    `<worksheet><sheetData>${rows.join("")}</sheetData></worksheet>`,
+    "<sst><si><t>DELITOS</t></si></sst>",
+    { attributeQuote: "'" },
   );
   try {
     const parsed = await parseRegistroFileStreaming(fixture.file, 2026);

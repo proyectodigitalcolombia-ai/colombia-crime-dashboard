@@ -539,9 +539,10 @@ async function validateRegistroWorkbookStructure(
   const relationshipsXml = (
     await readZipEntry(filePath, "xl/_rels/workbook.xml.rels", 1024 * 1024)
   ).toString("utf8");
-  const sheetRelationshipId = workbookXml.match(
-    /<sheet\b[^>]*\br:id="([^"]+)"[^>]*\/?>/i,
-  )?.[1];
+  const sheetTag = workbookXml.match(/<sheet\b([^>]*?)\/?>/i)?.[1];
+  const sheetRelationshipId = sheetTag
+    ? extractXmlAttribute(sheetTag, "r:id")
+    : undefined;
   if (!sheetRelationshipId) {
     throw new Error(
       "El Excel oficial está dañado: workbook.xml no declara ninguna hoja de datos",
@@ -553,9 +554,9 @@ async function validateRegistroWorkbookStructure(
   ];
   const relationship = relationships.find(
     (match) =>
-      match[1]?.match(/\bId="([^"]+)"/i)?.[1] === sheetRelationshipId,
+      extractXmlAttribute(match[1] ?? "", "Id") === sheetRelationshipId,
   );
-  const target = relationship?.[1]?.match(/\bTarget="([^"]+)"/i)?.[1];
+  const target = extractXmlAttribute(relationship?.[1] ?? "", "Target");
   if (!target) {
     throw new Error(
       `El Excel oficial está dañado: la hoja declarada (${sheetRelationshipId}) no tiene una relación válida`,
@@ -598,6 +599,16 @@ function decodeXml(value: string): string {
 
 const spreadsheetMlTag = (localName: string): string =>
   `(?:[^\\s<>/"'=:]+:)?${localName}`;
+
+function extractXmlAttribute(
+  attributes: string,
+  name: string,
+): string | undefined {
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return attributes.match(
+    new RegExp(`(?:^|\\s)${escapedName}\\s*=\\s*(["'])(.*?)\\1`, "i"),
+  )?.[2];
+}
 
 function extractVisibleExcelText(xml: string): string {
   const phoneticRunPattern = new RegExp(
@@ -644,10 +655,11 @@ function parseExcelRow(xml: string, sharedStrings: string[]): StreamedExcelRow {
   for (const match of xml.matchAll(cellPattern)) {
     const attributes = match[1] ?? "";
     const body = match[2] ?? "";
-    const reference = attributes.match(/\br="([A-Z]+)\d+"/i)?.[1]?.toUpperCase();
+    const reference = extractXmlAttribute(attributes, "r")
+      ?.match(/^([A-Z]+)\d+$/i)?.[1]?.toUpperCase();
     if (!reference) continue;
 
-    const type = attributes.match(/\bt="([^"]+)"/i)?.[1];
+    const type = extractXmlAttribute(attributes, "t");
     const value = body.match(valuePattern)?.[1];
     const decodedValue = value !== undefined
       ? decodeXml(value)
