@@ -347,7 +347,7 @@ async function discoverRegistroSourceUrl(): Promise<string> {
   return REGISTRO_FALLBACK_URL;
 }
 
-type RefreshSource = "official" | "fallback" | "preserved" | "unknown";
+type RefreshSource = "siedco" | "official" | "fallback" | "preserved" | "unknown";
 
 interface DatabaseRefreshLockClient {
   query: (
@@ -364,7 +364,7 @@ let refreshState = {
 };
 
 function normalizeRefreshSource(value: unknown): RefreshSource {
-  return value === "official" || value === "fallback" || value === "preserved"
+  return value === "siedco" || value === "official" || value === "fallback" || value === "preserved"
     ? value
     : "unknown";
 }
@@ -1479,7 +1479,7 @@ async function refreshData(): Promise<{ success: boolean; message: string; count
 
   refreshInProgress = true;
   refreshState.status = "refreshing";
-  refreshState.message = "Descargando el Excel oficial de la Policía Nacional...";
+  refreshState.message = "Consultando SIEDCO en línea...";
   let temporaryDirectory: string | null = null;
   let lockClient: DatabaseRefreshLockClient | null = null;
   let previousSource: RefreshSource = "unknown";
@@ -1500,6 +1500,37 @@ async function refreshData(): Promise<{ success: boolean; message: string; count
     previousSource = normalizeRefreshSource(previousLogs[0]?.source);
 
     const year = OFFICIAL_REGISTRO_YEAR;
+    try {
+      const siedco = await fetchSiedcoRows(year);
+      refreshState.message = `Publicando datos agregados de SIEDCO para ${year}...`;
+      const inserted = await replaceRowsForYear(year, siedco.rows);
+      const latestMonth = Math.max(...siedco.rows.map((row) => row.month));
+
+      await db.delete(refreshLogTable);
+      await db.insert(refreshLogTable).values({
+        lastRefreshed: new Date(),
+        nextRefresh: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        status: "idle",
+        source: "siedco",
+        message: `SIEDCO en línea enero-${MONTH_NAMES[latestMonth] ?? latestMonth} de ${year}: ${inserted} series agregadas (recarga ${siedco.lastReloadTime || "sin fecha"})`,
+        recordCount: inserted,
+      });
+
+      refreshState.status = "idle";
+      refreshState.message = null;
+      refreshState.source = "siedco";
+      return {
+        success: true,
+        message: `${inserted} series actualizadas directamente desde SIEDCO`,
+        count: inserted,
+      };
+    } catch (siedcoError) {
+      logger.warn({
+        err: siedcoError instanceof Error ? siedcoError.message : String(siedcoError),
+      }, "SIEDCO unavailable; falling back to official workbook");
+      refreshState.message = "SIEDCO no disponible; descargando el Excel oficial como respaldo...";
+    }
+
     const sourceUrl = await discoverRegistroSourceUrl();
     const downloaded = await downloadExcelToTemp(sourceUrl);
     temporaryDirectory = downloaded.directory;
