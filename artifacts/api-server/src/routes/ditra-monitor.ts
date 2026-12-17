@@ -338,7 +338,8 @@ async function scanInbox(searchAll = false): Promise<number> {
       port:     993,
       tls:      true,
       tlsOptions: { rejectUnauthorized: false },
-      authTimeout: 10000,
+      connTimeout: 30000,
+      authTimeout: 30000,
     },
   };
 

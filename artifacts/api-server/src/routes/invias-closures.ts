@@ -59,6 +59,7 @@ async function fetchInvias(): Promise<void> {
   const URLS = [
     "https://www.invias.gov.co/index.php/estado-vias",
     "https://www.invias.gov.co/index.php/estado-vias/cierre-de-vias",
+    "https://www.policia.gov.co/estado-de-las-vias",
   ];
 
   for (const url of URLS) {

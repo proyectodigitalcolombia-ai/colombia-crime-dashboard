@@ -176,32 +176,48 @@ interface Classification {
   isResolution: boolean;
 }
 
+const COLOMBIA_DEPTS = [
+  "Antioquia","Atlántico","Bogotá","Bolívar","Boyacá","Caldas","Caquetá","Casanare",
+  "Cauca","Cesar","Chocó","Córdoba","Cundinamarca","Huila","La Guajira","Magdalena",
+  "Meta","Nariño","Norte de Santander","Putumayo","Quindío","Risaralda","Santander",
+  "Sucre","Tolima","Valle del Cauca","Arauca","Vichada","Guaviare","Amazonas",
+];
+
+function detectDepartment(text: string): string | null {
+  const norm = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  for (const d of COLOMBIA_DEPTS) {
+    const dn = d.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    if (norm.includes(dn)) return d;
+  }
+  return null;
+}
+
 function classifyByRules(text: string): Classification | null {
     const cleaned = text.replace(/\s+/g, " ").trim();
     if (!cleaned) return null;
     if (isResolutionText(cleaned)) {
-      return { eventType: "libre", department: null, via: null, km: null, locationText: cleaned, severity: "bajo", isResolution: true };
+      return { eventType: "libre", department: detectDepartment(cleaned), via: null, km: null, locationText: cleaned, severity: "bajo", isResolution: true };
     }
     let eventType: string | null = null;
     let severity = "medio";
-    if (/(accidente|choque|volcad|quinta rueda|parti[oó]\s+.{0,30}(card[aá]n|tr[aá]iler)|mula\s+varad|veh[ií]culo\s+varad|enterrad|dormid)/i.test(cleaned)) {
+    if (/(accidente|choque|volcad|voltead|incendi|estrell|colisi[oó]n|atropell|quinta rueda|parti[oó]\s+.{0,30}(card[aá]n|tr[aá]iler)|mula\s+varad|veh[ií]culo\s+varad|cam[ií][oó]n\s+varad|enterrad|dormid)/i.test(cleaned)) {
       eventType = "accidente";
       severity = "alto";
-    } else if (/(no hay paso|v[ií]a\s+cerrad|cerrad[ao]|bloqueo|derrumbe|sin paso)/i.test(cleaned)) {
+    } else if (/(no hay paso|v[ií]a\s+cerrad|cerrad[ao]|cierre\s+(?:total|parcial|vial)|bloqueo|derrumbe|deslizamiento|ca[ií]da de|sin paso|paso\s+(?:restringido|a un carril))/i.test(cleaned)) {
       eventType = "cierre";
       severity = "alto";
-    } else if (/(tranc[oó]n|trancon|cola\s+(?:viene|larga|de)|quietos|represamiento)/i.test(cleaned)) {
+    } else if (/(tranc[oó]n|trancon|cola\s+(?:viene|larga|de)|quietos|represamiento|congesti[oó]n|tr[aá]fico\s+lento|paso\s+lento)/i.test(cleaned)) {
       eventType = "trancon";
-    } else if (/(protesta|manifestaci[oó]n|paro|disturbio)/i.test(cleaned)) {
+    } else if (/(protesta|manifestaci[oó]n|paro|disturbio|plan tortuga)/i.test(cleaned)) {
       eventType = "manifestacion";
       severity = "alto";
     }
     if (!eventType) return null;
-    const viaMatch = cleaned.match(/(?:v[ií]a|sentido|sector|peaje|km\.?|kil[oó]metro)\s+[^,.]{3,90}/i);
+    const viaMatch = cleaned.match(/(?:v[ií]a|sentido|sector|peaje|ruta|km\.?|kil[oó]metro)\s+[^,.]{3,90}/i);
     const kmMatch = cleaned.match(/\b(?:km\.?|kil[oó]metro)\s*(\d+(?:[.,]\d+)?)/i);
     return {
       eventType,
-      department: null,
+      department: detectDepartment(cleaned),
       via: viaMatch?.[0] ?? null,
       km: kmMatch?.[1] ?? null,
       locationText: cleaned.slice(0, 500),
