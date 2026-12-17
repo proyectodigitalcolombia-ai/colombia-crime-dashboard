@@ -1058,8 +1058,12 @@ const TERMINALES_CARGA: TerminalCarga[] = [
 type LayerKey = "grupos" | "riesgo" | "delitos" | "vias" | "ninguna";
 type BasemapKey = "dark" | "streets" | "satellite";
 
-const BASEMAPS: Record<BasemapKey, { label: string; url: string }> = {
-  dark:      { label: "Oscuro",   url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png" },
+const BASEMAPS: Record<BasemapKey, { label: string; url: string; labelsUrl?: string }> = {
+  dark: {
+    label: "Oscuro",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    labelsUrl: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+  },
   streets:   { label: "Calles",   url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" },
   satellite: { label: "Satélite", url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}" },
 };
@@ -1346,6 +1350,9 @@ export function MapIntelligence({ dark = true }: { dark?: boolean }) {
       <MapContainer center={[4.5,-74.3]} zoom={6} style={{ width:"100%", height:"100%", background:"#070c15" }} zoomControl attributionControl={false}>
         <FitBounds />
         <TileLayer key={basemap} url={BASEMAPS[basemap].url} />
+        {BASEMAPS[basemap].labelsUrl && (
+          <TileLayer key={`${basemap}-labels`} url={BASEMAPS[basemap].labelsUrl!} />
+        )}
 
         {geoData && (
           <GeoJSON

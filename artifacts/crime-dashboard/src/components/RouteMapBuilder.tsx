@@ -987,13 +987,21 @@ const BRANCH_META: Record<MilitaryBranch, { color: string; bg: string; icon: str
 /* ════════ MAIN COMPONENT ════════ */
 interface Props { dark?: boolean; userBlockades?: Blockade[]; pirataMap?: Record<string, number>; corridorDepts?: string[] }
 
-const MAP_LAYERS = [
+const MAP_LAYERS: ReadonlyArray<{
+  id: "oscuro" | "satelite" | "calles" | "topografico" | "claro";
+  label: string;
+  icon: string;
+  url: string;
+  labelsUrl?: string;
+  attr: string;
+}> = [
   {
     id: "oscuro",
     label: "Oscuro",
     icon: "🌑",
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attr: "&copy; <a href='https://carto.com'>CARTO</a>",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    labelsUrl: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+    attr: "&copy; Esri, HERE, Garmin, OpenStreetMap",
   },
   {
     id: "satelite",
@@ -1020,10 +1028,11 @@ const MAP_LAYERS = [
     id: "claro",
     label: "Claro",
     icon: "☀️",
-    url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
-    attr: "&copy; <a href='https://carto.com'>CARTO</a>",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    labelsUrl: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+    attr: "&copy; Esri, HERE, Garmin, OpenStreetMap",
   },
-] as const;
+];
 type MapLayerId = typeof MAP_LAYERS[number]["id"];
 
 export function RouteMapBuilder({ dark = true, userBlockades = [], pirataMap = {}, corridorDepts = [] }: Props) {
@@ -1789,6 +1798,9 @@ export function RouteMapBuilder({ dark = true, userBlockades = [], pirataMap = {
           <MapRefCapture mapRef={leafletMapRef} />
           <MapDragBehavior routeResult={routeResult} onInteract={handleLineInteract} />
           <TileLayer key={activeLayer.id} url={activeLayer.url} attribution={activeLayer.attr} />
+          {activeLayer.labelsUrl && (
+            <TileLayer key={`${activeLayer.id}-labels`} url={activeLayer.labelsUrl} />
+          )}
           <MapClick onAdd={handleMapClick} />
           {flyTarget && <FlyTo lat={flyTarget.lat} lng={flyTarget.lng} />}
 

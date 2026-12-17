@@ -375,11 +375,18 @@ export function ArmedGroupsPanel({ dark }: { dark: boolean }) {
                 style={{ width: "100%", height: "340px", background: dark ? "#0a1220" : "#c0d8ee" }}
               >
                 <TileLayer
+                  key={dark ? "esri-dark" : "osm-light"}
                   url={dark
-                    ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+                    ? "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
                     : "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"}
-                  attribution={dark ? "&copy; CARTO" : "&copy; OpenStreetMap"}
+                  attribution={dark ? "&copy; Esri" : "&copy; OpenStreetMap"}
                 />
+                {dark && (
+                  <TileLayer
+                    key="esri-dark-labels"
+                    url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+                  />
+                )}
                 <GeoJSON
                   key={`${selectedGroup}-${dark}`}
                   data={geoJson}
